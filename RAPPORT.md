@@ -22,6 +22,8 @@ Ruleset actif sur la branche par défaut :
 | Restrict deletions | La branche de production ne peut pas être supprimée. |
 | Block force pushes | L'historique de `main` ne peut pas être réécrit. |
 | Bypass list vide | Personne, administrateur compris, ne peut contourner ces règles. |
+| Require status checks to pass (3 checks) | Impossible de fusionner du code qui casse le lint ou les tests. |
+| Require branches to be up to date | Les tests ont tourné sur la dernière version de `main` : deux PR vertes séparément ne peuvent pas la casser une fois combinées. |
 
 `CODEOWNERS` et le modèle de PR ont été ajoutés par la PR #1. Les trois membres sont Code Owners de
 `.github/workflows/` : si le propriétaire du dépôt l'était seul, ses propres PR sur la CI seraient
@@ -67,6 +69,43 @@ repassé au vert, puis la PR a été fermée sans fusion.
 changement casse un test. Il a encore le code en tête, donc la correction est rapide et peu coûteuse.
 L'erreur est arrêtée avant la fusion : elle ne bloque pas le reste de l'équipe et n'atteint pas la
 production. À l'inverse, un pipeline lent finit par être ignoré ou contourné.
+
+### Pipeline industrialisé
+
+Depuis la PR #7, le workflow comporte :
+
+- un job **Lint (ruff)** ;
+- un job **Tests** qui dépend du lint (`needs: lint`) et tourne en matrice sur Python 3.11 et 3.12 ;
+- l'archivage du rapport JUnit de chaque version (`upload-artifact@v4` avec `if: always()`) ;
+- le cache pip, l'annulation des exécutions obsolètes (`concurrency`) et le badge CI dans le README.
+
+### Mesures du cache pip
+
+L'exécution n° 8 a été lancée deux fois sur le même commit de `main` : seul l'état du cache change.
+La valeur sans cache est la moyenne des six exécutions du TP 1B.
+
+| `pip install` | Python 3.11 | Python 3.12 |
+|---|---|---|
+| Sans cache (TP 1B) | – | 4,5 s (de 3 à 7 s) |
+| Avec cache, 1er passage (cache vide, puis sauvegardé) | 3 s | 3 s |
+| Avec cache, 2e passage (cache restauré) | 4 s | 2 s |
+
+![Cache restauré au second passage](captures/jour1-cache.png)
+
+Le gain est négligeable. Le cache pip ne conserve que les paquets téléchargés (environ 15 Mo) : il
+faut toujours les installer. Et la restauration de l'archive prend elle-même 1 à 2 s, à peu près le
+temps de télécharger ces paquets depuis PyPI sur le réseau de GitHub. L'écart entre deux exécutions
+sans cache (de 3 à 7 s) dépasse d'ailleurs ce gain. Le cache deviendra utile quand le projet aura
+beaucoup plus de dépendances, ou des dépendances plus lourdes.
+
+### Pipeline obligatoire avant fusion
+
+Deux règles ont été ajoutées au ruleset (voir le tableau plus haut) : les checks `Lint (ruff)`,
+`Tests (Python 3.11)` et `Tests (Python 3.12)` doivent passer, sur une branche à jour. Preuve : la
+PR #8, qui contient un test cassé, ne peut pas être fusionnée, alors qu'elle a reçu deux
+approbations.
+
+![PR en échec bloquée](captures/jour1-pr-bloquee.png)
 
 ### Difficultés rencontrées
 
