@@ -1,7 +1,7 @@
 # Rapport de TP – CI/CD M1
 
 Nom(s) : Nicolas (trinôme)
-Dépôt : https://github.com/Phrast/vinvitasks
+Dépôt : https://github.com/Phrast/vincitasks
 
 ## Jour 1 – Contrôle des changements et premier pipeline
 
@@ -38,11 +38,41 @@ Le push direct sur `main` est refusé (`GH013` : *Changes must be made through a
 Nouveau champ `priorite` (`basse`, `normale`, `haute` ; `normale` par défaut). Une valeur invalide
 est refusée avec un code 400. Trois tests ont été ajoutés, et les 9 tests passent.
 
+### Premier pipeline CI
+
+Le workflow `.github/workflows/ci.yml` (PR #4) se lance à chaque push et à chaque PR vers `main`.
+Avec des permissions en lecture seule, il installe les dépendances, puis lance `ruff check .` et
+`pytest`.
+
+| Mesure | Durée |
+|---|---|
+| Durée totale du job | 8 s |
+| Étape `pip install` | 3 s |
+
+![Pipeline au vert](captures/jour1-pipeline-ci-vert.png)
+
+### Analyse de l'échec volontaire
+
+`test_health` a été modifié pour attendre `"ko"` dans une PR dédiée. Le job a échoué en **15 s**, et
+la cause apparaît à la fin des logs de l'étape `pytest` :
+
+`FAILED tests/test_tasks.py::test_health - AssertionError: assert 'ok' == 'ko'`
+
+L'API renvoie bien `ok` : c'est le test qui était faux. Après un `git revert`, le pipeline est
+repassé au vert, puis la PR a été fermée sans fusion.
+
+![Échec du pipeline](captures/jour1-pipeline-ci-failed.png)
+
+**Pourquoi ce délai compte :** moins d'une minute après le push, le développeur sait que son
+changement casse un test. Il a encore le code en tête, donc la correction est rapide et peu coûteuse.
+L'erreur est arrêtée avant la fusion : elle ne bloque pas le reste de l'équipe et n'atteint pas la
+production. À l'inverse, un pipeline lent finit par être ignoré ou contourné.
+
 ### Difficultés rencontrées
 
-Les commits des PR #1 et #2 ne respectent pas le format Conventional Commits. Comme `main` est
-protégée contre le push forcé, cet historique ne peut plus être corrigé. Nous vérifions désormais le
-format des commits avant d'ouvrir une PR.
+Plusieurs de nos commits ne respectent pas le format Conventional Commits. Comme `main` est protégée
+contre le push forcé, cet historique ne peut plus être corrigé. Nous vérifions désormais le format
+des commits avant d'ouvrir une PR.
 
 ## Jour 2 – Build, versionnement et déploiement continu
 
