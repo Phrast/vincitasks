@@ -162,6 +162,60 @@ Le tag `v1.0.0` a produit une image étiquetée `1.0.0` et `sha-acc0ed3`. Une fo
 republier vers une autre image. Le digest est l'empreinte SHA-256 du contenu de l'image : il est
 immuable et garantit que l'image déployée est exactement celle qui a été construite et testée.
 
+### Déploiement continu en recette puis en production
+
+Deux environnements GitHub ont été créés :
+
+| Environnement | Protection | Branches et tags autorisés |
+|---|---|---|
+| `recette` | Aucune : le déploiement est automatique. | `main`, `v*` |
+| `production` | Approbation de `@atu0601` ou de `@skyx95100-pixel`. L'auto-approbation est interdite et les administrateurs ne peuvent pas contourner la règle. | `main`, `v*` |
+
+Le workflow `cd.yml` (PR #13, corrigée par la PR #14) enchaîne trois jobs :
+
+1. **`image`** construit et publie l'image. Il transmet aux jobs suivants la version et la référence par
+   digest `ghcr.io/phrast/vincitasks@sha256:…`, avec le nom passé en minuscules comme l'exige ghcr.io.
+2. **`deploy-recette`** lance cette référence avec `scripts/deploy.sh`. Ensuite, `scripts/smoke-test.sh`
+   interroge `/health` jusqu'à 20 fois et vérifie que la version renvoyée est bien celle attendue.
+3. **`deploy-production`** ne démarre qu'après la réussite de la recette et l'approbation d'un relecteur.
+   Il exécute les mêmes scripts, puis écrit un résumé (image, version, commit, auteur) dans
+   `$GITHUB_STEP_SUMMARY`.
+
+Les jobs de déploiement n'ont que deux permissions : `contents: read`, pour récupérer les scripts, et
+`packages: read`, pour télécharger l'image. Le fichier `.gitattributes` force des fins de ligne LF
+pour les fichiers `.sh` : avec les fins de ligne Windows, bash échouerait sur le runner Linux.
+
+**Exécution n° 5** (fusion de la PR #14, commit `e849b90`) :
+
+| Étape | Durée |
+|---|---|
+| Image Docker | 19 s |
+| Déploiement recette | 16 s |
+| Attente de l'approbation production | 2 min 12 s |
+| Déploiement production | 13 s |
+
+Le même digest a été déployé en recette puis en production :
+`ghcr.io/phrast/vincitasks@sha256:29bca667dac4ae9e2d1e0f596351b9ceb70b364b29de970142c15690e328bcd4`
+(version `sha-e849b90`). La production a donc reçu exactement l'image validée en recette.
+L'approbation a été donnée par `@atu0601`. `@Phrast`, à l'origine de l'exécution, ne pouvait pas
+donner sa propre approbation.
+
+![Production en attente d'approbation](captures/jour2-attente-approbation.png)
+
+![Déploiement en production réussi](captures/jour2-deploiement-production.png)
+
+![Résumé du déploiement en production](captures/jour2-resume-deploiement.png)
+
+Dans les logs du test de fumée, la première requête échoue (`Connection reset by peer`) parce que
+gunicorn n'a pas encore fini de démarrer. Le script réessaie deux secondes plus tard et obtient la
+bonne version. Sans ces nouvelles tentatives, un déploiement sain aurait été déclaré en échec.
+
+**Difficulté :** la première exécution (n° 4) a échoué. Le script avait été commité sous le nom
+`deplou.sh` (faute de frappe), et l'étape `bash scripts/deploy.sh` s'est arrêtée avec le code 127
+(fichier introuvable). Comme la production dépend de la recette (`needs`), elle n'a jamais démarré :
+le défaut n'a atteint aucun environnement exposé. Le fichier a été renommé par la PR #14. Les commits
+des PR #13 et #14 n'ont toujours pas de préfixe Conventional Commits.
+
 ## Jour 3 – Sécurité dans le pipeline (secrets, SAST, SCA)
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
