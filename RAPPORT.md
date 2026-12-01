@@ -115,6 +115,53 @@ des commits avant d'ouvrir une PR.
 
 ## Jour 2 – Build, versionnement et déploiement continu
 
+### Image Docker
+
+Le `Dockerfile` (PR #10) est multi-stage. L'étape `build` installe les dépendances dans `/install`, et
+l'image finale, en `python:3.12-slim`, ne copie que ce résultat. L'application tourne :
+
+- avec l'utilisateur non root `vincitasks` (UID 10001), le code restant en lecture seule ;
+- sous gunicorn, sur le port 8000 ;
+- avec la version passée au build (`ARG APP_VERSION`, recopiée dans l'environnement) ;
+- avec sa base SQLite dans `/tmp`.
+
+Un `HEALTHCHECK` appelle `/health` en Python, car l'image slim ne contient pas `curl`.
+
+| Image de base | Taille sur disque | Taille compressée |
+|---|---|---|
+| `python:3.12-slim` | 196 Mo | 47,3 Mo |
+| `python:3.12` | 1,62 Go | 416 Mo |
+
+![Comparaison des tailles d'images](captures/jour2-tailles-images.png)
+
+L'image slim est environ huit fois plus légère : elle ne contient ni compilateurs, ni en-têtes de
+développement, ni documentation. Elle se télécharge et se déploie donc plus vite. Et avec moins de
+paquets installés, elle présente moins de failles de sécurité possibles.
+
+### Publication sur GHCR
+
+Le workflow `cd.yml` (PR #11) se déclenche à chaque push sur `main` et sur les tags `v*.*.*`. Son job
+`image` :
+
+- n'a que les permissions `contents: read` et `packages: write`, tout le reste étant interdit par
+  défaut (`permissions: {}`) ;
+- se connecte à ghcr.io avec le jeton automatique `GITHUB_TOKEN`, donc sans aucun secret en clair ;
+- calcule les tags `sha-…` et `1.0.0` avec `metadata-action` ;
+- passe la version au build (`APP_VERSION`) ;
+- utilise le cache de build GitHub Actions (`type=gha`).
+
+Le tag `v1.0.0` a produit une image étiquetée `1.0.0` et `sha-acc0ed3`. Une fois lancée, elle répond
+`{"status":"ok","version":"1.0.0"}`.
+
+![Package vincitasks sur GHCR](captures/jour2-package-ghcr.png)
+
+**Digest de l'image 1.0.0 :**
+`sha256:b4226478be8f5c9cf8e530fd7c28e033db93315ef2a8710fdb26221e0c7f7e86`
+
+**Tag ou digest :** un tag comme `1.0.0` est une étiquette lisible mais modifiable, que l'on peut
+republier vers une autre image. Le digest est l'empreinte SHA-256 du contenu de l'image : il est
+immuable et garantit que l'image déployée est exactement celle qui a été construite et testée.
+
 ## Jour 3 – Sécurité dans le pipeline (secrets, SAST, SCA)
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
