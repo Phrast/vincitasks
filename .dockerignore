@@ -1,0 +1,19 @@
+# Historique et configuration Git / CI
+.git
+.github
+
+# Environnement local et caches
+.venv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.ruff_cache
+
+# Inutile à l'exécution
+tests
+captures
+RAPPORT.md
+rapport-tests*.xml
+
+# Données locales
+*.db
