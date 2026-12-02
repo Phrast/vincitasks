@@ -282,4 +282,82 @@ Deux pistes pour réduire ce temps :
 
 ## Jour 3 – Sécurité dans le pipeline (secrets, SAST, SCA)
 
+### Inventaire des secrets
+
+`gitleaks git -v` (gitleaks 8.30.1) a analysé les 21 commits de l'historique et trouvé une fuite :
+
+| Fichier et ligne | Règle gitleaks | Vrai secret ou faux positif ? | Justification |
+|---|---|---|---|
+| `app/config.py:10` (commit `445bee7`) | `generic-api-key` | Vrai secret | `STORAGE_SECRET_ACCESS_KEY` : clé secrète d'accès au stockage objet. Ses 40 caractères aléatoires correspondent au format d'une clé secrète AWS. Elle donne accès aux données et doit être révoquée. |
+
+`bandit -r app wsgi.py` lève deux alertes **B105** (*hardcoded password string*). Comparaison des deux
+outils sur les trois valeurs en dur de `app/config.py` :
+
+| Ligne | Variable | gitleaks | bandit |
+|---|---|---|---|
+| 8 | `SECRET_KEY` (clé de signature Flask) | non détecté | B105 |
+| 9 | `STORAGE_ACCESS_KEY_ID` (identifiant de clé) | non détecté | non détecté |
+| 10 | `STORAGE_SECRET_ACCESS_KEY` (clé secrète) | `generic-api-key` | B105 |
+
+Les deux outils ne trouvent pas les mêmes choses, parce qu'ils ne cherchent pas de la même façon :
+
+- **gitleaks** reconnaît des *formats* de secrets : des expressions régulières par fournisseur,
+  complétées par un seuil d'entropie. Il analyse tous les fichiers et **tout l'historique** Git.
+  - Il écarte `SECRET_KEY`, dont la valeur contient le mot « super » : ce mot figure dans la liste
+    des mots courants que la règle générique rejette.
+  - Il ne reconnaît pas l'identifiant `AKIA…` comme une clé AWS : il contient les chiffres 0 et 1,
+    absents de l'alphabet des vraies clés (A-Z et 2-7).
+- **bandit** analyse le code Python actuel, sans l'historique. La règle B105 signale une chaîne
+  littérale affectée à une variable dont le **nom** évoque un mot de passe ou un secret (`secret`,
+  `password`, `token`…). Elle trouve donc `SECRET_KEY` quelle que soit sa valeur, mais pas
+  `STORAGE_ACCESS_KEY_ID`.
+
+Aucun des deux outils ne voit la ligne 9. Ces outils sont complémentaires et ne remplacent pas la
+relecture humaine. L'identifiant de clé forme une paire avec la clé secrète : il sera remplacé en
+même temps qu'elle.
+
+### Procédure de remédiation (si ces secrets étaient réels)
+
+Le dépôt est public : un secret poussé doit être considéré comme **compromis dès sa publication**,
+car des robots analysent GitHub en continu. La PSSI (R1) impose sa révocation sous 24 heures.
+
+1. **D'abord, révoquer et remplacer**, avant même de toucher au code :
+   - désactiver la paire de clés de stockage chez le fournisseur et en créer une nouvelle ;
+   - générer une nouvelle `SECRET_KEY`, ce qui invalide les sessions signées avec l'ancienne ;
+   - ranger les nouvelles valeurs uniquement dans les secrets GitHub de l'environnement concerné.
+
+   Supprimer le secret du code sans le révoquer ne protège de rien.
+2. **Redéployer** l'application avec les nouvelles valeurs, puis vérifier que l'ancienne clé est
+   bien refusée.
+3. **Retirer les valeurs du code** : la configuration les lit dans l'environnement.
+4. **Prévenir :**
+   - le RSSI, pour déclarer l'incident ;
+   - le responsable du compte de stockage ;
+   - l'équipe, pour que chacun mette à jour ses environnements ;
+   - le DPO si des données personnelles ont pu être lues. Une violation de données se notifie à la
+     CNIL sous 72 heures.
+5. **Chercher un usage frauduleux**, du commit `445bee7` jusqu'à la révocation :
+   - dans les journaux d'accès du fournisseur (CloudTrail pour AWS) : appels depuis des adresses IP
+     ou des régions inconnues, téléchargements massifs, création de ressources ;
+   - sur la facturation, à la recherche de pics anormaux ;
+   - dans les journaux de l'application, à la recherche de sessions signées suspectes.
+6. **Empêcher la récidive :** gitleaks en CI et en pre-commit, et protection des pushes par GitHub.
+
+**Faut-il réécrire l'historique Git ?** Non, pas dans notre cas.
+
+- **Avantage de la réécriture :** le secret disparaît des futurs clones, et les scanners cessent de
+  le signaler.
+- **Risques :**
+  - il faut forcer un push sur `main`, ce que notre ruleset interdit : il faudrait une dérogation
+    (R8) ;
+  - tous les SHA changent : les tags `v1.0.0` et `v1.1.0`, les images `sha-…` et les liens des PR ne
+    correspondent plus ;
+  - chaque membre doit recloner le dépôt.
+- **Ce que cela ne résout pas :** le secret a déjà pu être copié, dans des forks, des clones, des
+  caches ou des archives, et GitHub garde les anciens commits accessibles par leur SHA. Seule la
+  révocation rend le secret inutilisable.
+
+Nous ne réécrivons donc pas l'historique : les secrets sont révoqués, et leurs empreintes seront
+déclarées dans `.gitleaksignore`.
+
 ## Jour 4 – DAST, non-régression, performance du pipeline

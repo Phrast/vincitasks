@@ -42,6 +42,8 @@ jobs:
           echo "DIGEST_REF=${DIGEST_REF}" >> "$GITHUB_ENV"
 
       - name: Déploiement par digest
+        env:
+          SECRET_KEY: ${{ secrets.SECRET_KEY }}
         run: bash scripts/deploy.sh production "$DIGEST_REF"
 
       - name: Test de fumée
