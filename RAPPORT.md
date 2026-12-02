@@ -357,7 +357,92 @@ car des robots analysent GitHub en continu. La PSSI (R1) impose sa révocation s
   caches ou des archives, et GitHub garde les anciens commits accessibles par leur SHA. Seule la
   révocation rend le secret inutilisable.
 
-Nous ne réécrivons donc pas l'historique : les secrets sont révoqués, et leurs empreintes seront
-déclarées dans `.gitleaksignore`.
+Nous ne réécrivons donc pas l'historique : les secrets sont révoqués, et l'empreinte de celui que
+détecte gitleaks est déclarée dans `.gitleaksignore` (voir plus bas).
+
+### Externalisation des secrets
+
+- `app/config.py` lit maintenant les trois valeurs dans l'environnement
+  (`os.environ.get("NOM", "")`). bandit ne lève plus d'alerte B105, et les 9 tests passent.
+- `SECRET_KEY` est un secret de l'environnement GitHub `production`. L'étape de déploiement le reçoit
+  par `env:`, dans `cd.yml` mais aussi dans `rollback.yml` : sans cela, une version restaurée
+  démarrerait sans clé. `scripts/deploy.sh` le passe au conteneur avec `-e SECRET_KEY`, sans valeur.
+  Docker reprend alors celle de l'environnement du job, qui n'apparaît ni dans la commande ni dans
+  les journaux.
+
+### Détection des secrets en CI et en pre-commit
+
+**En CI.** `security.yml` lance gitleaks à chaque push et à chaque PR vers `main`. Le job est passé au
+vert sur la PR #18, mais il **échoue** quand on le lance à la main (run Security #3) :
+
+![Analyse gitleaks de tout l'historique en échec](captures/jour3-gitleaks-historique.png)
+
+Le job échoue alors que les secrets ont été retirés du code. En effet, les retirer a créé un nouveau
+commit, mais le commit `445bee7` contient toujours la clé, et tout le monde peut la lire dans
+l'historique. Sur un push ou une PR, gitleaks-action n'analyse que les nouveaux commits : c'est
+pourquoi la PR passait. Lancé à la main, il analyse tout l'historique. Le workflow garde donc deux
+déclencheurs qui analysent tout l'historique : `workflow_dispatch`, et une exécution chaque lundi.
+
+La clé étant révoquée, son empreinte est déclarée dans `.gitleaksignore`, avec sa date de
+révocation : `445bee7…:app/config.py:generic-api-key:10`. En local, `gitleaks git` passe de 1 fuite à
+« no leaks found ». L'exception ne vaut que pour ce commit et cette ligne : un nouveau secret sera
+détecté, même dans le même fichier.
+
+**En pre-commit.** `.pre-commit-config.yaml` déclare le hook gitleaks, installé par `pre-commit install`.
+Un commit contenant un faux jeton `ghp_` suivi de 36 caractères est refusé par la règle `github-pat`.
+Le test a été fait sur une branche jetable : le faux jeton n'a jamais été commité.
+
+![Commit refusé par le hook gitleaks](captures/jour3-precommit-refuse.png)
+
+Le hook protège le poste du développeur, mais il se contourne facilement : `git commit --no-verify`,
+ou un hook jamais installé. La CI et la protection des pushes de GitHub restent donc nécessaires.
+**Secret Protection** et **Push protection** sont activées dans les paramètres du dépôt.
+
+### Durcissement des workflows
+
+| Mesure | Avant | Après |
+|---|---|---|
+| Droits du jeton | `ci.yml` donnait `contents: read` à tout le workflow | `permissions: {}` dans les 4 workflows, puis les droits nécessaires job par job |
+| `actions/checkout` | le jeton restait dans `.git/config` pour les étapes suivantes | `persist-credentials: false` partout : aucun job ne pousse sur le dépôt |
+| Version des actions | tags déplaçables (`@v4`) | les 8 actions épinglées par SHA de commit complet, version en commentaire |
+| Expressions dans `run:` | aucun `${{ github.event… }}`, mais 5 `${{ needs… }}` ou `${{ steps… }}` dans `cd.yml` | valeurs passées par `env:` |
+
+| Workflow | Job | Droits |
+|---|---|---|
+| CI | Lint, Tests | `contents: read` |
+| CD | Image Docker | `contents: read`, `packages: write` (publier l'image) |
+| CD | Déploiements recette et production | `contents: read`, `packages: read` (tirer l'image) |
+| CD | Release GitHub | `contents: write` (créer la release) |
+| Rollback | Retour arrière | `contents: read`, `packages: read` |
+| Security | Secrets | `contents: read`, `pull-requests: read` (lister les commits de la PR) |
+
+- **Épinglage :** quiconque contrôle le dépôt d'une action peut déplacer un tag vers un autre commit.
+  C'est arrivé en mars 2025 avec `tj-actions/changed-files` : ses tags ont été redirigés vers un code
+  qui affichait les secrets dans les journaux. Une SHA ne change jamais, et Dependabot la tient à jour.
+- **Expressions dans `run:` :** `${{ }}` est remplacé dans le texte du script *avant* son exécution.
+  Une valeur contenant `"` ou `$(…)` serait donc exécutée. Passée par `env:`, elle reste une simple
+  donnée.
+
+Vérification avec **zizmor**, un analyseur de sécurité pour GitHub Actions
+(`zizmor --offline .github/workflows/`) : 30 alertes sur `main` (18 hautes, 7 moyennes,
+5 informatives), **aucune** après le durcissement.
+
+### Dependabot
+
+`.github/dependabot.yml` vérifie chaque semaine trois écosystèmes :
+
+- `pip` : `requirements.txt` et `requirements-dev.txt` ;
+- `github-actions` : il met à jour la SHA épinglée et le commentaire de version ;
+- `docker` : l'image de base du `Dockerfile`.
+
+Ses commits sont préfixés `chore(deps)`, pour suivre Conventional Commits.
+
+### Difficultés rencontrées
+
+- Après l'installation de gitleaks par winget, le terminal de VS Code ne le trouvait pas : il gardait
+  l'ancien `PATH`. Il a fallu recharger le `PATH`.
+- Le résumé du job gitleaks affiche l'adresse e-mail de l'auteur du commit. Elle est masquée sur la
+  capture, car le dépôt est public.
+- Les commits de la PR #18 n'ont toujours pas de préfixe Conventional Commits.
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
