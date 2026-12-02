@@ -466,6 +466,39 @@ Ce que montrent ces PR :
   et `gitleaks-action` v2 visent Node.js 20, qui est obsolète. Sans Dependabot, les actions épinglées
   ne seraient jamais mises à jour.
 
+### Pipeline de sécurité
+
+`security.yml` lance cinq analyses **en parallèle** (aucun `needs`) à chaque push et à chaque PR vers
+`main`, chaque lundi et à la demande. L'exécution hebdomadaire compte : une nouvelle CVE peut toucher
+une dépendance que personne n'a modifiée.
+
+| Job | Outil et configuration | Bloquant ? | Règle PSSI |
+|---|---|---|---|
+| Secrets (gitleaks) | gitleaks sur l'historique Git | oui | R1 |
+| SAST (Semgrep) | Semgrep, règles `p/python` et `p/owasp-top-ten`, rapport SARIF publié dans Security › Code scanning | non | R4 |
+| SAST (Bandit) | Bandit, alertes de sévérité `medium` ou plus | oui | R4 |
+| SCA (pip-audit, Trivy) | pip-audit sur `requirements.txt`, puis Trivy sur le dépôt (HIGH et CRITICAL, avec correctif) | oui | R3 |
+| Image (Trivy, SBOM) | Trivy sur l'image construite (mêmes seuils), puis SBOM CycloneDX archivé 90 jours | oui | R5, R6, R10 |
+
+Choix de mise en œuvre :
+
+- **Trivy épinglé sur une version saine.** Le 19 mars 2026, 76 des 77 tags de
+  `aquasecurity/trivy-action` ont été redirigés vers un code qui volait les secrets des pipelines
+  (avis GHSA-69fq-xp46-6x23). Un workflow qui utilisait l'un de ces tags a exécuté ce code sans
+  qu'une seule de ses lignes ait changé. Nous épinglons par SHA la v0.36.0 : c'est une release
+  immuable publiée après l'incident, qui installe Trivy v0.70.0 via `setup-trivy` v0.2.6, une version
+  déclarée saine par l'avis.
+- **Semgrep lancé par `docker run`**, avec une image épinglée par digest : `checkout` et
+  `upload-sarif` restent sur le runner. Sans l'option `--error`, Semgrep termine en succès même quand
+  il trouve des problèmes : le job est donc non bloquant, comme demandé. L'option `--metrics=off`
+  empêche l'envoi de statistiques d'usage à Semgrep.
+- **`codeql-action` en v4 plutôt qu'en v3 :** la v3 vise Node.js 20, qui est obsolète.
+- **`if: ${{ !cancelled() }}` :** Trivy tourne même si pip-audit a échoué, et le SBOM est produit
+  même si l'image contient des vulnérabilités. Sans cela, un job s'arrête à la première erreur et le
+  rapport est incomplet.
+- **Moindre privilège (R7) :** seul le job Semgrep a un droit en écriture, `security-events: write`,
+  pour publier son rapport.
+
 ### Difficultés rencontrées
 
 - Après l'installation de gitleaks par winget, le terminal de VS Code ne le trouvait pas : il gardait
