@@ -499,13 +499,80 @@ Choix de mise en œuvre :
 - **Moindre privilège (R7) :** seul le job Semgrep a un droit en écriture, `security-events: write`,
   pour publier son rapport.
 
+### Contrôles obligatoires et problèmes détectés
+
+Les quatre jobs bloquants sont des contrôles requis sur `main` : `Secrets (gitleaks)`,
+`SAST (Bandit)`, `SCA (pip-audit, Trivy)` et `Image (Trivy, SBOM)`. Leur source est fixée à
+**GitHub Actions** : une autre application ne peut donc pas publier un faux succès sous le même nom.
+
+![Contrôles requis sur main](captures/jour3-checks-requis.png)
+
+Lancé à la main sur le code actuel (run Security #31), le workflow **échoue** : trois jobs bloquants
+sont en échec. Le SBOM est tout de même archivé.
+
+![Run Security #31 en échec](captures/jour3-security-echec.png)
+
+**Code (SAST).** Bandit, qui bloque, et Semgrep, qui produit un rapport, trouvent les trois mêmes
+problèmes :
+
+| Fichier | Problème | Bandit | Semgrep |
+|---|---|---|---|
+| `app/routes.py:68` | Injection SQL : le paramètre `q` de l'URL est concaténé dans la requête | B608, moyenne (CWE-89) | `tainted-sql-string`, Error |
+| `app/routes.py:76` | `yaml.load` avec `yaml.Loader` sur le corps de la requête : un document YAML peut instancier des objets Python, donc exécuter du code | B506, moyenne (CWE-20) | `avoid-pyyaml-load`, Error (CWE-502) |
+| `wsgi.py:6` | Le serveur de développement écoute sur toutes les interfaces (`0.0.0.0`) | B104, moyenne (CWE-605) | `avoid_app_run_with_bad_host`, Warning |
+
+Semgrep relève aussi trois alertes **`dependabot-missing-cooldown`** (Warning) dans
+`.github/dependabot.yml`, aux lignes 5, 14 et 23. Sans délai d'attente, Dependabot propose une
+version dès qu'elle est publiée. Or une version malveillante, comme Trivy 0.69.4, est en général
+retirée en quelques heures : attendre quelques jours laisse le temps de la repérer.
+
+![Alertes Semgrep dans Code scanning](captures/jour3-code-scanning.png)
+
+Aucun des deux outils ne signale `debug=True` dans `wsgi.py`. Cette option active le débogueur
+interactif de Werkzeug, qui permet d'exécuter du code Python depuis le navigateur. Dans l'image,
+c'est gunicorn qui démarre et ce bloc ne s'exécute pas, mais il reste dangereux sur un poste exposé.
+
+**Dépendances (SCA).** pip-audit, qui bloque, trouve 13 CVE dans 4 paquets de `requirements.txt`.
+Toutes ont un correctif :
+
+| Paquet | Version | CVE | Sévérité (GHSA) | Corrigé à partir de |
+|---|---|---|---|---|
+| Werkzeug | 3.0.3 | CVE-2024-49766, CVE-2024-49767, CVE-2025-66221, CVE-2026-21860, CVE-2026-27199, CVE-2026-102598 | moyenne | 3.1.9 |
+| Jinja2 | 3.1.4 | CVE-2024-56201, CVE-2024-56326, CVE-2025-27516 | moyenne | 3.1.6 |
+| requests | 2.31.0 | CVE-2024-35195, CVE-2024-47081, CVE-2026-25645 | moyenne | 2.33.0 |
+| Flask | 3.0.3 | CVE-2026-27205 | faible | 3.1.3 |
+
+Trivy ne trouve rien dans le dépôt, car aucune de ces CVE n'est HIGH ou CRITICAL. pip-audit n'a
+pas de seuil de sévérité : il bloque donc plus largement que R3, qui ne vise que les CVE HIGH et
+CRITICAL. Nous le gardons bloquant, car les correctifs existent.
+
+**Image.** Trivy trouve une vulnérabilité HIGH, dans un paquet Debian de l'image de base et non
+dans notre code :
+
+| Paquet | Version | CVE | Sévérité | Corrigé en |
+|---|---|---|---|---|
+| `libzstd1` (Debian 13.8) | 1.5.7+dfsg-1 | CVE-2026-124851 (fuite d'informations dans Zstandard) | HIGH | 1.5.7+dfsg-1+deb13u1 |
+
+Les paquets Python de l'image n'ont aucune CVE HIGH ou CRITICAL.
+
+![Résultat Trivy sur l'image](captures/jour3-trivy-image.png)
+
+Désormais, **aucune PR ne peut être fusionnée** tant que ces problèmes ne sont pas corrigés, y
+compris les PR de Dependabot. Il reste une limite pour R5 : le CD publie l'image sans attendre ce
+workflow. La règle n'est donc respectée que parce que le code est contrôlé avant d'arriver sur
+`main`.
+
 ### Difficultés rencontrées
 
 - Après l'installation de gitleaks par winget, le terminal de VS Code ne le trouvait pas : il gardait
   l'ancien `PATH`. Il a fallu recharger le `PATH`.
 - Le résumé du job gitleaks affiche l'adresse e-mail de l'auteur du commit. Elle est masquée sur la
   capture, car le dépôt est public.
-- Les commits des PR #18 et #19 n'ont toujours pas de préfixe Conventional Commits. Seuls ceux de
-  Dependabot (`chore(deps): …`) suivent la convention.
+- Nous avons rendu les contrôles obligatoires **avant** de fusionner la PR #34, qui crée le
+  workflow. Elle était donc bloquée par ses propres contrôles, qui échouent forcément sur le code
+  actuel. Il a fallu retirer les trois contrôles en échec le temps de la fusion, puis les remettre.
+  Le bon ordre : publier le workflow sur `main`, puis le rendre obligatoire.
+- Les commits des PR #18, #19, #33 et #34 n'ont toujours pas de préfixe Conventional Commits. Seuls
+  ceux de Dependabot (`chore(deps): …`) suivent la convention.
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
