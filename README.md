@@ -10,6 +10,7 @@ API de gestion de tâches utilisée comme fil rouge du module **CI/CD – M1** (
 python -m venv .venv
 source .venv/bin/activate        # Windows : .venv\Scripts\activate
 pip install -r requirements-dev.txt
+pip install pre-commit && pre-commit install   # hook gitleaks : refuse les commits contenant un secret
 pytest                           # tests
 ruff check .                     # analyse de style
 python wsgi.py                   # API sur http://localhost:8000
