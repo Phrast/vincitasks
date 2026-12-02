@@ -386,7 +386,10 @@ déclencheurs qui analysent tout l'historique : `workflow_dispatch`, et une exé
 La clé étant révoquée, son empreinte est déclarée dans `.gitleaksignore`, avec sa date de
 révocation : `445bee7…:app/config.py:generic-api-key:10`. En local, `gitleaks git` passe de 1 fuite à
 « no leaks found ». L'exception ne vaut que pour ce commit et cette ligne : un nouveau secret sera
-détecté, même dans le même fichier.
+détecté, même dans le même fichier. Après la fusion de la PR #19, l'analyse complète relancée à la main
+passe au vert (run Security #19) :
+
+![Analyse gitleaks de tout l'historique au vert](captures/jour3-gitleaks-vert.png)
 
 **En pre-commit.** `.pre-commit-config.yaml` déclare le hook gitleaks, installé par `pre-commit install`.
 Un commit contenant un faux jeton `ghp_` suivi de 36 caractères est refusé par la règle `github-pat`.
@@ -425,7 +428,8 @@ ou un hook jamais installé. La CI et la protection des pushes de GitHub restent
 
 Vérification avec **zizmor**, un analyseur de sécurité pour GitHub Actions
 (`zizmor --offline .github/workflows/`) : 30 alertes sur `main` (18 hautes, 7 moyennes,
-5 informatives), **aucune** après le durcissement.
+5 informatives), **aucune** après le durcissement. Le CD déclenché par la fusion (run #11) est allé
+jusqu'en production avec les actions épinglées.
 
 ### Dependabot
 
@@ -437,12 +441,38 @@ Vérification avec **zizmor**, un analyseur de sécurité pour GitHub Actions
 
 Ses commits sont préfixés `chore(deps)`, pour suivre Conventional Commits.
 
+Dès la fusion, Dependabot a ouvert **13 PR**, que nous ne fusionnons pas pour l'instant :
+
+| Écosystème | PR ouvertes | CI de la PR |
+|---|---|---|
+| pip | Flask 3.1.3, gunicorn 27.0.1, Jinja2 3.1.6, PyYAML 6.0.4, requests 2.34.2, pytest 9.2.0 | verte, sauf Flask |
+| github-actions | gitleaks-action 3.0.0, setup-python 7.1.0, upload-artifact 7.0.2, setup-buildx-action 4.4.1, login-action 4.8.0, build-push-action 7.4.0 | verte |
+| docker | `python:3.12-slim` vers `3.15-slim` | verte |
+
+![Onglet Dependabot du graphe des dépendances](captures/jour3-dependabot.png)
+
+Ce que montrent ces PR :
+
+- **La PR Flask échoue** dès `pip install` : Flask 3.1.3 exige Werkzeug 3.1 ou plus, mais
+  `requirements.txt` épingle Werkzeug 3.0.3, et pip refuse l'installation. Dependabot met à jour un
+  paquet par PR : des dépendances liées doivent être mises à jour ensemble, à la main ou en
+  regroupant leurs PR (option `groups`).
+- **Une CI verte ne prouve pas tout.** La CI lance les tests sur Python 3.11 et 3.12, mais elle ne
+  construit pas l'image et ne lance pas le CD. Les PR qui touchent les actions Docker ou l'image de
+  base ne seront donc vraiment testées qu'après la fusion, sur `main`. Plusieurs sont des versions
+  majeures (`build-push-action` v6 vers v7, `gitleaks-action` v2 vers v3, Python 3.12 vers 3.15) : il
+  faut lire leurs notes de version avant de fusionner.
+- **Épingler fige aussi le vieillissement.** Le run Security #19 avertit que `actions/checkout` v4
+  et `gitleaks-action` v2 visent Node.js 20, qui est obsolète. Sans Dependabot, les actions épinglées
+  ne seraient jamais mises à jour.
+
 ### Difficultés rencontrées
 
 - Après l'installation de gitleaks par winget, le terminal de VS Code ne le trouvait pas : il gardait
   l'ancien `PATH`. Il a fallu recharger le `PATH`.
 - Le résumé du job gitleaks affiche l'adresse e-mail de l'auteur du commit. Elle est masquée sur la
   capture, car le dépôt est public.
-- Les commits de la PR #18 n'ont toujours pas de préfixe Conventional Commits.
+- Les commits des PR #18 et #19 n'ont toujours pas de préfixe Conventional Commits. Seuls ceux de
+  Dependabot (`chore(deps): …`) suivent la convention.
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
