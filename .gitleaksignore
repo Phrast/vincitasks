@@ -1,0 +1,5 @@
+# Secrets révoqués mais toujours présents dans l'historique Git (pas de réécriture, voir RAPPORT.md).
+# Format de l'empreinte (champ Fingerprint de gitleaks) : commit:fichier:règle:ligne
+
+# STORAGE_SECRET_ACCESS_KEY, app/config.py, commit 445bee7 : révoqué le 2026-12-02, retiré du code par la PR #18
+445bee7aa5a9d377cd2b7fc4dbd6c7997d076ef5:app/config.py:generic-api-key:10
