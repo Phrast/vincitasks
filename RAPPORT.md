@@ -214,7 +214,71 @@ bonne version. Sans ces nouvelles tentatives, un déploiement sain aurait été 
 `deplou.sh` (faute de frappe), et l'étape `bash scripts/deploy.sh` s'est arrêtée avec le code 127
 (fichier introuvable). Comme la production dépend de la recette (`needs`), elle n'a jamais démarré :
 le défaut n'a atteint aucun environnement exposé. Le fichier a été renommé par la PR #14. Les commits
-des PR #13 et #14 n'ont toujours pas de préfixe Conventional Commits.
+des PR #13 à #16 n'ont toujours pas de préfixe Conventional Commits.
+
+### Release v1.1.0
+
+Un job `release` a été ajouté à `cd.yml` (PR #16). Il ne s'exécute que sur les tags `v…`, et seulement
+après la réussite de la production. Il est le seul job à avoir la permission `contents: write`, et il
+crée la release avec `gh release create --generate-notes --verify-tag`. Comme il ne fait pas de
+checkout, `GH_REPO` indique à `gh` le dépôt sur lequel travailler.
+
+Le tag `v1.1.0` a déclenché toute la chaîne : image `1.1.0`, recette, approbation de la production,
+puis publication de la release (le 2 décembre à 11 h 55), avec des notes générées à partir des PR.
+
+![Release v1.1.0 publiée](captures/jour2-release-v1.1.0.png)
+
+**Pourquoi un incrément mineur :** la 1.1.0 apporte le champ `priorite`, une fonctionnalité nouvelle
+et rétrocompatible. Le champ est facultatif et vaut `normale` par défaut. Un client de la 1.0.0
+continue donc de fonctionner sans modification : il reçoit simplement un champ de plus dans les
+réponses. Ce n'est pas un correctif (PATCH), et rien ne casse l'API existante (MAJOR).
+
+Dans notre dépôt, le tag `v1.0.0` a été posé au jour 2, après la fusion de `priorite` (PR #2). Les
+notes générées de la v1.1.0 ne listent donc que les PR #12 à #16 : la chaîne de livraison et le
+rapport, sans changement de l'API.
+
+### Retour arrière et exercice d'incident
+
+Le workflow `rollback.yml` se lance à la main (`workflow_dispatch`), avec une entrée `version`
+obligatoire. Il :
+
+- s'exécute dans l'environnement `production`, donc avec la même approbation obligatoire ;
+- tire l'image `ghcr.io/phrast/vincitasks:<version>` et échoue explicitement si elle n'existe pas ;
+- déploie ensuite son **digest**, et non le tag, puis lance le test de fumée sur cette version ;
+- reçoit l'entrée via une variable d'environnement, pour éviter toute injection dans le script.
+
+**Scénario :** la 1.1.0 est déclarée défectueuse, il faut revenir à la 1.0.0. Le retour arrière a été
+approuvé par `@atu0601`. Horodatages relevés par GitHub :
+
+| Étape | Heure |
+|---|---|
+| Décision et lancement de *Rollback production* (version `1.0.0`) | 11:58:24 |
+| Approbation reçue, début du job | 11:58:54 |
+| Image 1.0.0 tirée | 11:59:02 |
+| Conteneur redémarré par digest | 11:59:05 |
+| Test de fumée réussi (`"version":"1.0.0"`) | 11:59:07 |
+
+L'heure de décision n'a pas été notée à part : la mesure commence au lancement du workflow.
+
+**Temps de restauration mesuré : 43 s.** L'image restaurée est
+`ghcr.io/phrast/vincitasks@sha256:b4226478…7e86`, exactement le digest de la 1.0.0 relevé au moment
+de sa publication.
+
+![Retour arrière vers la 1.0.0](captures/jour2-rollback.png)
+
+**Analyse :** environ 70 % du temps (30 s) est passé à attendre l'approbation humaine. L'approbateur
+avait été prévenu à l'avance : dans un incident réel, cette attente se compterait plutôt en minutes.
+Le travail technique, lui, ne prend que 13 s : démarrage du job, téléchargement de l'image,
+redémarrage et test de fumée.
+
+Deux pistes pour réduire ce temps :
+
+1. **Retour arrière automatique :** si le test de fumée échoue après un déploiement, le job redéploie
+   aussitôt le digest précédent (`if: failure()`). Ni décision ni approbation n'est alors nécessaire,
+   puisque l'image restaurée a déjà été validée en production.
+2. **Déploiement blue/green :** l'ancienne version reste démarrée à côté de la nouvelle. Revenir en
+   arrière consiste alors à rebasculer le trafic : il n'y a plus d'image à télécharger ni de conteneur
+   à démarrer, et la bascule prend quelques secondes.
 
 ## Jour 3 – Sécurité dans le pipeline (secrets, SAST, SCA)
 
