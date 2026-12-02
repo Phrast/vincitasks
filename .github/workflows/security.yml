@@ -7,12 +7,14 @@ on:
     branches: [main]
   # Sur push et PR, gitleaks n'analyse que les nouveaux commits.
   # Ces deux déclencheurs analysent tout l'historique : à la demande et chaque lundi.
+  # Ils relancent aussi les analyses de dépendances : une nouvelle CVE peut toucher du code inchangé.
   workflow_dispatch:
   schedule:
     - cron: "0 6 * * 1"
 
 permissions: {}
 
+# Aucun job n'a de « needs » : les cinq analyses tournent en parallèle.
 jobs:
   secrets:
     name: Secrets (gitleaks)
@@ -29,3 +31,104 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_VERSION: 8.30.1
+
+  sast:
+    name: SAST (Semgrep)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write # publier le rapport SARIF dans Security › Code scanning
+    env:
+      SEMGREP_IMAGE: semgrep/semgrep@sha256:0c8dfa7aa1ca8c50233ec9110e8cd88d139dedd603d56507493f74c6f4b3e062 # 1.187.0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # Non bloquant : sans --error, semgrep termine en succès même quand il trouve des problèmes
+      - name: Analyse Semgrep
+        run: |
+          docker run --rm -v "${PWD}:/src" -w /src "$SEMGREP_IMAGE" \
+            semgrep scan --config p/python --config p/owasp-top-ten \
+            --metrics=off --sarif --output semgrep.sarif
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        if: ${{ !cancelled() }}
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep
+
+  bandit:
+    name: SAST (Bandit)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - run: pip install bandit==1.9.4
+      # Bloquant (R4) : toute alerte de sévérité moyenne ou plus fait échouer le job
+      - run: bandit -r app wsgi.py --severity-level medium
+
+  sca:
+    name: SCA (pip-audit, Trivy)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - run: pip install pip-audit==2.10.1
+      - name: Audit des dépendances Python
+        run: pip-audit -r requirements.txt
+      # Trivy tourne même si pip-audit a échoué, pour que le rapport soit complet.
+      # v0.36.0 : publiée après la compromission de mars 2026 (GHSA-69fq-xp46-6x23), installe Trivy v0.70.0
+      - name: Analyse Trivy du dépôt
+        if: ${{ !cancelled() }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+  image:
+    name: Image (Trivy, SBOM)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - id: build
+        name: Construction de l'image
+        run: docker build -t vincitasks:analyse .
+      - name: Analyse Trivy de l'image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: vincitasks:analyse
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      # Le SBOM est produit et archivé même si l'analyse a trouvé des vulnérabilités (R6)
+      - name: SBOM CycloneDX
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: vincitasks:analyse
+          format: cyclonedx
+          output: sbom.cdx.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          name: sbom-cyclonedx
+          path: sbom.cdx.json
+          retention-days: 90 # R6 et R10 : conserver la preuve 90 jours
