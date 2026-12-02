@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # ---------- Étape build : installe les dépendances dans /install ----------
-FROM python:3.12-slim AS build
+FROM python:3.15-slim AS build
 
 WORKDIR /build
 # requirements.txt est copié seul et avant le code : la couche des dépendances
@@ -10,7 +10,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 
 # ---------- Image finale : ne reçoit que le résultat du build ----------
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
