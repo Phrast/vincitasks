@@ -662,6 +662,178 @@ ci-dessous.
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
 
+### Performance du pipeline
+
+*Partie d'Antoine.*
+
+#### Mesure avant
+
+Les durées viennent de GitHub Actions (`gh run list`, et `gh api .../jobs` pour le détail des jobs),
+sur les exécutions de `main` antérieures aux optimisations. Pour le CD, on additionne la durée des
+jobs : la durée totale inclut l'attente de l'approbation de la production, qui peut durer des heures.
+Les exécutions annulées ou sautées sont exclues : elles ne mesurent pas le pipeline.
+
+| Workflow | Exécutions mesurées | Médiane avant |
+|---|---|---|
+| CI | 24, 28, 33, 38, 40 s | **33 s** |
+| Sécurité | 34, 40, 42, 43, 51 s ; job Image : 33 à 47 s, dont 9 à 13 s de construction | **42 s** (job Image **36 s**, construction **9 s**) |
+| CD | jobs : 50, 55, 56, 62 s (4 déploiements réussis) | **55 s** de jobs, hors attente d'approbation |
+| DAST | job : 68, 71, 72, 82, 95 s ; construction : 8 à 21 s | **72 s** (construction **9 s**) |
+
+![Durées des exécutions CI, Sécurité et CD](captures/jour4-ci1.png)
+
+![Durées des exécutions DAST](captures/jour4-ci2.png)
+
+#### Optimisations appliquées
+
+Quatre optimisations (PR #44) :
+
+1. **`timeout-minutes` sur chaque job des cinq workflows** (CI, Sécurité, CD, DAST, Rollback). Le
+   défaut de GitHub est de 360 min : on plafonne le pire cas (10 à 30 min selon le job) sans réduire
+   la durée normale.
+2. **`concurrency` sur `security.yml` et `dast.yml`**, avec
+   `cancel-in-progress: ${{ github.event_name == 'pull_request' }}` côté sécurité et sur
+   `workflow_dispatch` côté DAST. Une exécution obsolète est annulée au lieu d'occuper un runner ;
+   cela ne change pas la durée d'une exécution unique.
+3. **Cache Docker `type=gha` en lecture** dans le job « Image (Trivy, SBOM) » de `security.yml` et
+   dans `dast.yml` : `docker build` est remplacé par `docker/build-push-action` avec `load: true` et
+   `cache-from: type=gha`. Le cache est déjà rempli par le CD sur `main`, ce qui évite de reconstruire
+   les couches `apt-get upgrade` et `pip install`.
+4. **`paths-ignore: ["**.md", "captures/**"]` sur le `push` de `cd.yml` seulement.** Une fusion de
+   documentation ne redéploie plus. Les tags `v*.*.*` ne sont pas filtrés par les filtres de chemin :
+   une release déclenche toujours le CD. Aucun `paths-ignore` n'est mis sur `pull_request` en CI ni
+   en sécurité, sinon les contrôles obligatoires ne seraient jamais exécutés.
+
+Limite du cache Docker : il conserve une couche `apt-get upgrade` figée, donc l'image peut manquer des
+correctifs Debian publiés depuis. Le scan planifié de `security.yml` reconstruit donc l'image **sans
+cache** (`no-cache: ${{ github.event_name == 'schedule' }}`) : chaque lundi, Trivy analyse une image
+à jour.
+
+#### Mesure après et tableau
+
+Les durées « après » viennent des exécutions qui utilisent les nouveaux workflows : celles de la
+PR #44, la fusion `20f60cb` sur `main`, et trois PR Dependabot ouvertes juste après.
+
+| Workflow | Durée avant | Optimisation | Durée après |
+|---|---|---|---|
+| CI | 33 s | `timeout-minutes` | 27 et 30 s sur `main` et sur la PR #44 : **inchangé**, comme prévu. Le pire cas passe de 360 à 10 ou 15 min. |
+| Sécurité | 42 s (job Image 36 s, construction 9 s) | cache Docker `type=gha`, `concurrency`, `timeout-minutes` | job Image **48 s** (médiane de 6 exécutions) : **plus lent**. La construction passe de 9 s à 3 à 8 s, mais l'installation de Buildx ajoute 6 à 14 s. |
+| CD | 55 s de jobs | `paths-ignore` docs, `timeout-minutes` | jobs du même ordre (Image 19 et 24 s, recette 10 et 13 s). Le gain est ailleurs : **6 des 20 CD** lancés sur `main` cette semaine (30 %) ne touchaient que la documentation, et ils ne démarrent plus. Chacun attendait une approbation, puis était annulé ou restait en attente. |
+| DAST | 72 s (construction 9 s) | cache Docker `type=gha`, `concurrency`, `timeout-minutes` | job **79 s** (DAST #12, après le CD #22) : **plus lent** aussi. Buildx (6 s), la construction (6 s) et son nettoyage (2 s) prennent 14 s, contre 9 s pour `docker build`. Le scan lui-même dure 55 s, et le résultat ne change pas : seules 10063 et 10049 restent. |
+
+**Mesurer a corrigé notre intuition.** Le cache Docker est rentable sur une grosse image, mais la
+nôtre se construit en 9 s : préparer Buildx coûte plus que ce que le cache fait gagner. Les vrais
+gains viennent des exécutions qu'on évite : les déploiements de documentation (`paths-ignore`) et les
+analyses devenues obsolètes (`concurrency`). `timeout-minutes` ne réduit pas la durée normale, il
+protège du pire cas. Prochaine étape : retirer le cache des jobs Sécurité et DAST, ce qui supprime en
+même temps le risque d'une couche `apt-get upgrade` figée.
+
+### Indicateurs DORA et SLO
+
+*Partie d'Antoine.*
+
+Sortie de `python scripts/dora.py --jours 7` :
+
+```text
+=== Indicateurs DORA sur 7 jours ===
+Fréquence de déploiement : 12, soit 1.71 par jour
+Délai de mise en production : médiane 2.4 min
+Taux d'échec des changements : 15 % (1 rollback(s))
+Temps de restauration (rollback) : médiane 0.8 min
+
+=== Performance de la CI (70 exécutions) ===
+Durée médiane : 0.5 min, p95 : 0.9 min
+Taux de succès : 96 %
+SLO 95 % des CI < 10 min : respecté
+```
+
+![Sortie de dora.py](captures/jour4-DORA.png)
+
+Hypothèses critiquables : un déploiement = CD réussi (les fusions de documentation gonflent la
+fréquence) ; délai = commit → fin du CD (revue exclue, attente d'approbation incluse) ; un échec =
+CD en échec ou rollback (un blocage en recette n'est pas un incident) ; fenêtre de 7 jours trop courte
+pour être significative ; le SLO « 95 % des CI < 10 min » porte sur le pipeline, pas sur le service.
+
+Pour une vraie équipe : événements de déploiement de l'environnement `production`, incidents étiquetés
+dans un outil dédié, délai depuis le premier commit de la PR, fenêtre de 30 à 90 jours, et SLO de
+disponibilité et de latence de l'API (`/health`).
+
+### IAST
+
+*Partie de Nicolas P.*
+
+`tests/test_iast.py` surveille le « puits » SQL pendant l'exécution des tests fonctionnels :
+
+- **Puits instrumenté :** `routes.get_db` est remplacé par `SondeConnexion`, qui intercepte chaque appel à `execute()`.
+- **Marqueur :** `ZZTAINTZZ` est envoyé par trois routes : création (`POST /tasks`), recherche (`GET /tasks/search`) et import YAML (`POST /tasks/import`).
+- **Flux :** si le marqueur apparaît **dans le texte SQL**, et non dans les paramètres liés, l'entrée utilisateur a été concaténée dans la requête : c'est une injection possible.
+
+| Code testé | Résultat | Détail |
+|---|---|---|
+| Code de départ (`445bee7`, dans un `git worktree`) | **1 failed, 2 passed** | Seule la recherche échoue : `SELECT * FROM tasks WHERE title LIKE '%ZZTAINTZZ%'` |
+| Code corrigé au jour 3 | **3 passed** | La recherche utilise `LIKE ?` avec `f"%{q}%"` en paramètre lié |
+
+![IAST en échec sur le code de départ](captures/jour4-iast-echec.png)
+
+![IAST au vert sur le code corrigé](captures/jour4-iast-succes.png)
+
+Le fichier passe ruff, et la CI l'exécute avec les autres tests, sans modifier le workflow.
+
+#### Ce que ce test ne peut pas détecter
+
+| Limite | Exemple dans VinciTasks | Outil adapté |
+|---|---|---|
+| Failles sans flux de données vers le SQL | `yaml.load` du code de départ : le puits est le constructeur YAML, pas `execute()` | SAST |
+| Configuration | `debug=True`, écoute sur `0.0.0.0` | SAST, revue |
+| Secret écrit en dur | `app/config.py` du code de départ | gitleaks |
+| CVE des dépendances | versions vulnérables de Flask ou de Werkzeug | SCA |
+| En-têtes manquants | `X-Content-Type-Options`, CSP | DAST |
+| Routes non appelées et autres puits | `executescript`, `executemany`, requêtes faites dans `db.py` | couverture, SAST |
+| Marqueur transformé | encodé, tronqué, changé de casse ; injection de second ordre | IAST avec suivi de taint |
+| Logique et autorisation | pas d'authentification ; tâche accessible par son identifiant (IDOR) | revue, pentest |
+
+Ce test est une **non-régression ciblée** sur l'injection SQL. Il complète le SAST, la SCA et le DAST, mais ne les remplace pas.
+
+### Analyse de cause : PR Dependabot Flask en échec
+
+*Partie de Nicolas P.*
+
+#### Symptôme
+
+- **PR :** #29 `chore(deps): bump flask from 3.0.3 to 3.1.3`, ouverte par Dependabot le 2026-12-02.
+- **Workflow :** CI, run `46896297546`. Le job **Lint (ruff)** échoue à l'étape `pip install -r requirements-dev.txt` ; les jobs **Tests** ne s'exécutent pas. Le workflow Sécurité du même commit est vert.
+- **Message :**
+
+  ```
+  ERROR: Cannot install -r requirements.txt (line 1) and Werkzeug==3.0.3 because these package versions have conflicting dependencies.
+  The conflict is caused by:
+      The user requested Werkzeug==3.0.3
+      flask 3.1.3 depends on werkzeug>=3.1.0
+  ERROR: ResolutionImpossible
+  ```
+
+![Échec CI de la PR Dependabot Flask](captures/jour4-echec-analyse.png)
+
+Dependabot a fermé la PR (« Looks like flask is up-to-date now ») après le commit `c9c6c64`, qui a mis à jour à la main Flask 3.1.3, Werkzeug 3.1.9 et Jinja2 3.1.6 ensemble.
+
+#### Composant défaillant
+
+**Dépendance**, ou plus précisément la configuration de leur mise à jour (`.github/dependabot.yml`). Le code applicatif n'est pas en cause.
+
+#### Cinq pourquoi
+
+1. **Pourquoi la CI échoue-t-elle ?** pip ne peut pas résoudre les dépendances : Flask 3.1.3 exige Werkzeug ≥ 3.1, alors que `requirements.txt` épingle `Werkzeug==3.0.3`.
+2. **Pourquoi Werkzeug n'a-t-il pas été mis à jour en même temps ?** Dependabot ouvre une PR **par paquet** : la PR Flask ne modifie que la ligne `Flask==`.
+3. **Pourquoi Dependabot travaille-t-il paquet par paquet ?** C'est son comportement par défaut, et `dependabot.yml` ne définissait aucun `groups:`.
+4. **Pourquoi est-ce bloquant ici ?** Les versions sont épinglées exactement (`==`) : les paquets Pallets (Flask, Werkzeug, Jinja2, itsdangerous, click, MarkupSafe) doivent évoluer ensemble.
+5. **Pourquoi ne l'a-t-on pas anticipé ?** Au jour 3, Dependabot a été configuré pour le rythme et le `cooldown`, pas pour les liens entre paquets. **Cause principale : la configuration de Dependabot ne tient pas compte des dépendances entre les paquets épinglés.**
+
+#### Correction appliquée et contrôle ajouté
+
+- **Correction :** commit `c9c6c64`, qui met à jour Flask et Werkzeug ensemble. La CI repasse au vert.
+- **Contrôle ajouté :** un groupe `pallets` dans `.github/dependabot.yml`. Les paquets liés arrivent désormais dans **une seule PR**, testée en bloc par la CI.
+- **Ce qui ne change pas :** la CI reste obligatoire sur les PR Dependabot. Une combinaison incompatible serait encore bloquée avant `main` : l'échec a eu lieu sur la PR, jamais en production.
+
 ### DAST avec OWASP ZAP
 
 *Partie de Nicolas Caron.*
