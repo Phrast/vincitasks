@@ -643,9 +643,9 @@ ci-dessous.
 | **R5** Images | image de base `python:3.12-slim` ; utilisateur non root (UID 10001) ; correctifs Debian appliqués au build ; Trivy sur l'image ; Dependabot `docker` | `Dockerfile` ; job `image` (requis) | résultat Trivy ; `USER 10001` dans le `Dockerfile` | Le CD publie sur GHCR sans attendre le job `image` : l'analyse précède la fusion, pas la publication. L'image de base n'est pas épinglée par digest. Proposition : analyser l'image dans le CD, avant le `push`. |
 | **R6** SBOM | SBOM CycloneDX produit par Trivy | job `image` de `security.yml` | artefact `sbom-cyclonedx` | Le SBOM décrit l'image analysée, pas celle que publie le CD, et il est supprimé au bout de 90 jours. Proposition : le produire dans le CD et le joindre à chaque release GitHub. |
 | **R7** Moindre privilège, secrets | droits définis job par job (`permissions: {}`) ; `persist-credentials: false` ; actions épinglées par SHA ; secrets d'environnement | tous les workflows ; environnement `production` | droits commentés dans chaque workflow ; zizmor : aucune alerte | **En partie couverte.** zizmor a été lancé à la main, pas dans le pipeline. Les secrets GitHub ne forment pas un coffre dédié : pas de rotation automatique, pas de journal des accès. Proposition : un job zizmor dans `security.yml`, et un coffre (Vault) avec une fédération OIDC. |
-| **R8** Dérogations | expiration `exp:` appliquée par Trivy | `.trivyignore`, `.gitleaksignore` | fichiers versionnés, avec justification et validation | **En partie couverte.** La validation du RSSI n'est qu'un commentaire. `.gitleaksignore` n'a pas d'expiration. `ignore-unfixed` est une exception implicite. Proposition : déclarer l'équipe sécurité Code Owner des fichiers d'exception. |
-| **R9** Tests dynamiques | **non couverte** : le test de fumée vérifie seulement `/health` | — | — | Proposition : un job DAST (OWASP ZAP *baseline*) contre la recette, entre `deploy-recette` et `deploy-production`, bloquant pour la production. |
-| **R10** Conservation 90 jours | rétention des journaux et des artefacts GitHub Actions ; `retention-days: 90` sur le SBOM | paramètres du dépôt ; job `image` | runs, résumés et artefacts ; alertes Code scanning | 90 jours est un plafond sur un dépôt public : rien n'est gardé au-delà, et un administrateur peut supprimer un run. Proposition : exporter les preuves vers un stockage externe immuable. |
+| **R8** Dérogations | expiration `exp:` appliquée par Trivy | `.trivyignore`, `.gitleaksignore`, règle IGNORE de `zap-rules.tsv`, exception zizmor de `dast.yml` | fichiers versionnés, avec justification et validation | **En partie couverte.** La validation du RSSI n'est qu'un commentaire. `.gitleaksignore` et les règles IGNORE de ZAP n'ont pas d'expiration. `ignore-unfixed` est une exception implicite. Proposition : déclarer l'équipe sécurité Code Owner des fichiers d'exception. |
+| **R9** Tests dynamiques | scan OWASP ZAP *baseline* de l'application démarrée sur le runner, avec des règles FAIL, WARN et IGNORE versionnées | `dast.yml`, après chaque CD réussi | tableau des alertes dans le résumé de chaque run ; artefact `rapport-zap` (HTML et JSON, 90 jours) | **En partie couverte.** Le scan a lieu après la mise en production : il ne la bloque pas. Il est passif et ne voit que 4 URL. Proposition : le lancer entre `deploy-recette` et `deploy-production`, et décrire l'API en OpenAPI pour `zap-api-scan.py`. |
+| **R10** Conservation 90 jours | rétention des journaux et des artefacts GitHub Actions ; `retention-days: 90` sur le SBOM et le rapport ZAP | paramètres du dépôt ; job `image` de `security.yml`, job `zap` de `dast.yml` | runs, résumés et artefacts ; alertes Code scanning | 90 jours est un plafond sur un dépôt public : rien n'est gardé au-delà, et un administrateur peut supprimer un run. Proposition : exporter les preuves vers un stockage externe immuable. |
 
 ### Difficultés rencontrées
 
@@ -661,3 +661,63 @@ ci-dessous.
   ceux de Dependabot (`chore(deps): …`) suivent la convention.
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
+
+### DAST avec OWASP ZAP
+
+*Partie de Nicolas Caron.*
+
+La règle R9 impose un test de sécurité dynamique : l'application est analysée pendant qu'elle tourne,
+ce qui révèle ce que l'analyse statique ne voit pas, comme les en-têtes HTTP renvoyés par le serveur.
+`dast.yml` s'en charge :
+
+| Étape | Ce qu'elle fait |
+|---|---|
+| Déclenchement | `workflow_run` à la fin du workflow CD ; le job ne tourne que si le CD a réussi. `workflow_dispatch` permet de le lancer à la main, sur n'importe quelle branche. |
+| Recette simulée | construit l'image, la démarre sur le runner avec `scripts/deploy.sh` (jour 2), attend `/health` avec `scripts/smoke-test.sh`, puis crée une tâche de test |
+| Scan | ZAP *baseline* sur `http://localhost:8000/tasks`. Chaque ligne de `zap-rules.tsv` donne une règle, sa décision (FAIL, WARN ou IGNORE) et un commentaire, séparés par des tabulations. Avec l'option `-I`, seules les règles FAIL font échouer le job. |
+| Preuves | tableau des alertes dans le résumé du run ; rapports HTML et JSON archivés 90 jours (artefact `rapport-zap`, R10) |
+
+Choix de mise en œuvre :
+
+- **Moindre privilège (R7) :** `permissions: {}`, puis `contents: read` pour le seul job, et
+  `persist-credentials: false`. Le job n'utilise aucun secret.
+- **Image ZAP épinglée par digest** (image `stable` du 2026-11-29, ZAP 2.17.1), comme Semgrep au
+  jour 3 : elle ne change pas sans une modification relue du workflow.
+- **Exception zizmor justifiée (R8).** zizmor classe `workflow_run` parmi les déclencheurs dangereux :
+  un tel workflow tourne avec les droits de `main`, et devient une faille s'il exécute le code d'une
+  PR externe. Ce n'est pas le cas ici : le CD ne tourne que sur `main` et sur les tags, et le job ne
+  lit ni le code ni les artefacts du run qui l'a déclenché. L'exception est justifiée dans le fichier
+  (`# zizmor: ignore[dangerous-triggers]`).
+- **La condition sur le CD fonctionne :** le run DAST #2 a été sauté (*skipped*), car il suivait le
+  CD #15, annulé.
+
+#### Premier scan : échec attendu
+
+Le run DAST #1 (commit `2f446f6`, après le CD #16) **échoue** en 1 min 38 s à l'étape « Scan baseline
+OWASP ZAP » : l'en-tête `X-Content-Type-Options` manque sur `/tasks`, et la règle 10021 est en FAIL.
+Le résumé et l'archivage du rapport ont tout de même tourné.
+
+![DAST #1 en échec, avec le tableau des alertes](captures/jour4-dast-echec.png)
+
+![Rapport HTML du premier scan](captures/jour4-zap-rapport-avant.png)
+
+#### Décision pour chaque alerte
+
+| Règle | Alerte | Risque | URL concernées | Décision | Justification |
+|---|---|---|---|---|---|
+| 10021 | X-Content-Type-Options absent | faible | `/tasks` | **FAIL** | Sans `nosniff`, un navigateur peut « deviner » le type d'une réponse et traiter un JSON contenant un titre saisi par l'utilisateur comme du HTML ou du script (XSS). L'application doit ajouter l'en-tête (R9). |
+| 10038 | CSP absente | moyen | `/`, `/robots.txt`, `/sitemap.xml` (pages 404 en HTML) | **FAIL** une fois l'en-tête ajouté (WARN dans les règles de départ) | L'API ne charge aucune ressource : `default-src 'none'` ne casse rien. Rendre la règle bloquante après la correction empêche toute régression (R9). |
+| 90004 | Cross-Origin-Resource-Policy absent | faible | `/tasks` | **FAIL** une fois l'en-tête ajouté | Sans cet en-tête, un autre site peut charger `/tasks` par une balise `<script>` et tenter d'en lire le contenu par une attaque de type Spectre. `same-origin` n'affecte pas les appels CORS légitimes (R9). |
+| 10063 | Permissions-Policy absente | faible | les trois pages 404 | **WARN** | L'API n'utilise aucune fonction du navigateur (caméra, géolocalisation…), et ses seules pages HTML sont des 404 sans script. Le risque restant est faible : il est suivi à chaque scan sans bloquer. |
+| 10049 | Contenu stockable et mis en cache | informatif | les 4 URL | **IGNORE** | Simple information. Une fois `Cache-Control: no-store` ajouté, ZAP signale à la place « Non-Storable Content », ce qui est l'état voulu. Dérogation justifiée ici et versionnée dans `zap-rules.tsv` (R8). |
+
+#### Limites
+
+- **Le scan a lieu après la production.** Le CD déploie en production avant que DAST ne démarre : un
+  échec du scan ne bloque donc pas la mise en production, alors que R9 demande le test avant.
+  Proposition : lancer le scan entre `deploy-recette` et `deploy-production`.
+- **La couverture est faible.** Le scan *baseline* est passif et ne suit que les liens, or une API
+  JSON n'en expose aucun. ZAP n'a vu que 4 URL : `/tasks` et trois pages qu'il essaie toujours, et qui
+  renvoient 404 (75 % des réponses). `/tasks/search`, `/tasks/import` et les requêtes POST ne sont pas
+  testés. Proposition : décrire l'API en OpenAPI pour `zap-api-scan.py`, et planifier la nuit un scan
+  actif, qui envoie de vraies attaques.
