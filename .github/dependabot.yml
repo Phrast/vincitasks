@@ -1,5 +1,8 @@
 version: 2
 
+# Chaque écosystème attend 7 jours avant de proposer une nouvelle version (cooldown) :
+# une version piégée est en général retirée en quelques heures (cas de Trivy 0.69.4).
+# Les mises à jour de sécurité ne sont pas retardées.
 updates:
   # Dépendances Python : requirements.txt et requirements-dev.txt
   - package-ecosystem: pip
@@ -9,6 +12,8 @@ updates:
     commit-message:
       prefix: chore
       include: scope
+    cooldown:
+      default-days: 7
 
   # Actions des workflows : Dependabot met à jour la SHA épinglée et le commentaire de version
   - package-ecosystem: github-actions
@@ -18,6 +23,8 @@ updates:
     commit-message:
       prefix: chore
       include: scope
+    cooldown:
+      default-days: 7
 
   # Images de base du Dockerfile
   - package-ecosystem: docker
@@ -27,3 +34,5 @@ updates:
     commit-message:
       prefix: chore
       include: scope
+    cooldown:
+      default-days: 7
