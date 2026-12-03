@@ -1,0 +1,15 @@
+# Exceptions Trivy (règle R8 de la PSSI).
+# Chaque entrée indique : identifiant, justification, validé par, date d'expiration.
+# L'expiration est de 30 jours au plus. Trivy applique lui-même la date « exp: » :
+# une fois dépassée, l'entrée est ignorée et la vulnérabilité fait de nouveau échouer le job.
+#
+# Au 2026-12-03, aucune vulnérabilité HIGH ou CRITICAL ne reste sans correctif applicable.
+# L'entrée ci-dessous est FICTIVE : elle montre seulement le format attendu.
+#
+# Identifiant   : CVE-2026-00000 (fictif), paquet Debian libexemple1 de l'image de base
+# Justification : le correctif n'existe que dans une version majeure incompatible ;
+#                 la migration est planifiée. La fonction vulnérable n'est pas appelée par
+#                 VinciTasks, et l'exécution hebdomadaire de security.yml surveille le paquet.
+# Validé par    : RSSI VinciTasks, le 2026-12-03
+# Expire le     : 2027-01-02 (30 jours)
+CVE-2026-00000 exp:2027-01-02
