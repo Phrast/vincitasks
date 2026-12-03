@@ -14,6 +14,17 @@ updates:
       include: scope
     cooldown:
       default-days: 7
+    # Les paquets Pallets dépendent les uns des autres (Flask 3.1 exige Werkzeug >= 3.1) :
+    # ils sont proposés dans une seule PR, sinon chaque PR isolée échoue à l'installation.
+    groups:
+      pallets:
+        patterns:
+          - "flask"
+          - "werkzeug"
+          - "jinja2"
+          - "itsdangerous"
+          - "click"
+          - "markupsafe"
 
   # Actions des workflows : Dependabot met à jour la SHA épinglée et le commentaire de version
   - package-ecosystem: github-actions
