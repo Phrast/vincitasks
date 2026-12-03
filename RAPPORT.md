@@ -644,7 +644,7 @@ ci-dessous.
 | **R6** SBOM | SBOM CycloneDX produit par Trivy | job `image` de `security.yml` | artefact `sbom-cyclonedx` | Le SBOM décrit l'image analysée, pas celle que publie le CD, et il est supprimé au bout de 90 jours. Proposition : le produire dans le CD et le joindre à chaque release GitHub. |
 | **R7** Moindre privilège, secrets | droits définis job par job (`permissions: {}`) ; `persist-credentials: false` ; actions épinglées par SHA ; secrets d'environnement | tous les workflows ; environnement `production` | droits commentés dans chaque workflow ; zizmor : aucune alerte | **En partie couverte.** zizmor a été lancé à la main, pas dans le pipeline. Les secrets GitHub ne forment pas un coffre dédié : pas de rotation automatique, pas de journal des accès. Proposition : un job zizmor dans `security.yml`, et un coffre (Vault) avec une fédération OIDC. |
 | **R8** Dérogations | expiration `exp:` appliquée par Trivy | `.trivyignore`, `.gitleaksignore`, règle IGNORE de `zap-rules.tsv`, exception zizmor de `dast.yml` | fichiers versionnés, avec justification et validation | **En partie couverte.** La validation du RSSI n'est qu'un commentaire. `.gitleaksignore` et les règles IGNORE de ZAP n'ont pas d'expiration. `ignore-unfixed` est une exception implicite. Proposition : déclarer l'équipe sécurité Code Owner des fichiers d'exception. |
-| **R9** Tests dynamiques | scan OWASP ZAP *baseline* de l'application démarrée sur le runner, avec des règles FAIL, WARN et IGNORE versionnées | `dast.yml`, après chaque CD réussi | tableau des alertes dans le résumé de chaque run ; artefact `rapport-zap` (HTML et JSON, 90 jours) | **En partie couverte.** Le scan a lieu après la mise en production : il ne la bloque pas. Il est passif et ne voit que 4 URL. Proposition : le lancer entre `deploy-recette` et `deploy-production`, et décrire l'API en OpenAPI pour `zap-api-scan.py`. |
+| **R9** Tests dynamiques | scan OWASP ZAP *baseline* de l'application démarrée sur le runner, avec des règles FAIL, WARN et IGNORE versionnées ; test de non-régression des en-têtes | `dast.yml`, après chaque CD réussi ; `tests/test_en_tetes.py` dans la CI de chaque PR | tableau des alertes dans le résumé de chaque run ; artefact `rapport-zap` (HTML et JSON, 90 jours) | **En partie couverte.** Le scan a lieu après la mise en production : il ne la bloque pas. Il est passif et ne voit que 4 URL. Proposition : le lancer entre `deploy-recette` et `deploy-production`, et décrire l'API en OpenAPI pour `zap-api-scan.py`. |
 | **R10** Conservation 90 jours | rétention des journaux et des artefacts GitHub Actions ; `retention-days: 90` sur le SBOM et le rapport ZAP | paramètres du dépôt ; job `image` de `security.yml`, job `zap` de `dast.yml` | runs, résumés et artefacts ; alertes Code scanning | 90 jours est un plafond sur un dépôt public : rien n'est gardé au-delà, et un administrateur peut supprimer un run. Proposition : exporter les preuves vers un stockage externe immuable. |
 
 ### Difficultés rencontrées
@@ -721,3 +721,50 @@ Le résumé et l'archivage du rapport ont tout de même tourné.
   renvoient 404 (75 % des réponses). `/tasks/search`, `/tasks/import` et les requêtes POST ne sont pas
   testés. Proposition : décrire l'API en OpenAPI pour `zap-api-scan.py`, et planifier la nuit un scan
   actif, qui envoie de vraies attaques.
+
+### Correction des en-têtes et non-régression
+
+*Partie de Nicolas Caron.*
+
+**Le test d'abord**, comme au jour 3. `tests/test_en_tetes.py` vérifie les en-têtes sur six réponses :
+`/health`, la liste des tâches, une création (201), une création refusée (400), une recherche, et une
+page 404 (`/robots.txt`), car ZAP visite des pages d'erreur. Le commit du test seul (`bf34fd4`)
+échoue 6 fois ; la correction (`4cd2268`) les fait passer. Une fonction `@app.after_request` de
+`app/__init__.py` ajoute les en-têtes à **chaque** réponse, pages d'erreur comprises :
+
+| En-tête | Valeur | Rôle | Alerte ZAP |
+|---|---|---|---|
+| `X-Content-Type-Options` | `nosniff` | le navigateur ne devine pas le type d'une réponse | 10021 |
+| `Content-Security-Policy` | `default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'` | aucune ressource, aucun cadre, aucun formulaire et aucune URL de base autorisés : l'API ne renvoie que du JSON | 10038, 10055 |
+| `Cache-Control` | `no-store` | ni le navigateur ni un proxy ne gardent les tâches | 10049 (état voulu) |
+| `Cross-Origin-Resource-Policy` | `same-origin` | un autre site ne peut pas charger les réponses en mode *no-cors* | 90004 |
+
+#### Deuxième scan : la correction crée une nouvelle alerte
+
+Lancé à la main sur la branche avant la fusion (DAST #3), le scan est **vert** : 10021, 10038 et 90004
+ont disparu, et 10049 devient « Non-Storable Content », avec `no-store` comme preuve.
+
+![DAST #3 vert sur la branche, avec l'alerte 10055](captures/jour4-dast-correction.png)
+
+Une alerte **nouvelle** apparaît pourtant : **10055**, « CSP : directive sans repli » (risque moyen).
+Avant la correction, il n'y avait pas de CSP à analyser ; maintenant, ZAP lit son contenu.
+`base-uri` ne se replie pas sur `default-src` : l'oublier revient à l'autoriser. L'alerte ne
+bloquait pas, faute de règle, mais elle a été corrigée dans la PR #41, avec la même méthode : le test
+vérifie les quatre directives (`6b4fde8`, 6 échecs), puis la CSP reçoit `base-uri 'none'`
+(`1214979`). Le DAST a donc contrôlé la correction elle-même.
+
+#### Troisième scan et règles finales
+
+Sur la branche de la PR #41 (DAST #6), le scan est **vert** et ne signale plus que les deux alertes
+acceptées : 10063 (WARN, 3 pages 404) et 10049 (IGNORE). Sur `main`, le DAST #5 lancé après le CD #18
+est également vert.
+
+| Règle | Décision finale | Raison |
+|---|---|---|
+| 10021, 10038, 10055, 90004 | **FAIL** | défauts corrigés : s'ils reviennent, le scan échoue |
+| 10063 | WARN | risque faible accepté (voir les décisions du premier scan) |
+| 10049 | IGNORE | état voulu, dérogation justifiée (R8) |
+
+**Deux niveaux de non-régression.** Le test unitaire détecte la disparition d'un en-tête dès la CI de
+la PR, en quelques secondes et avant toute fusion. ZAP le confirme sur l'application réellement
+démarrée dans son conteneur (gunicorn), ce que le client de test de Flask ne couvre pas.
