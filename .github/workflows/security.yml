@@ -14,11 +14,18 @@ on:
 
 permissions: {}
 
+# Sur une PR, une nouvelle exécution annule la précédente. Sur main et sur le scan planifié,
+# on laisse les exécutions aller au bout pour ne pas perdre de preuve.
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # Aucun job n'a de « needs » : les cinq analyses tournent en parallèle.
 jobs:
   secrets:
     name: Secrets (gitleaks)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read # gitleaks-action lit la liste des commits de la PR
@@ -35,6 +42,7 @@ jobs:
   sast:
     name: SAST (Semgrep)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
       security-events: write # publier le rapport SARIF dans Security › Code scanning
@@ -59,6 +67,7 @@ jobs:
   bandit:
     name: SAST (Bandit)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -75,6 +84,7 @@ jobs:
   sca:
     name: SCA (pip-audit, Trivy)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -102,15 +112,24 @@ jobs:
   image:
     name: Image (Trivy, SBOM)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      # Cache en lecture seule : il est rempli par le job « Image Docker » du CD sur main.
+      # Le scan d'image réutilise ainsi les couches apt-get et pip au lieu de les reconstruire.
       - id: build
         name: Construction de l'image
-        run: docker build -t vincitasks:analyse .
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          load: true
+          tags: vincitasks:analyse
+          cache-from: type=gha
       - name: Analyse Trivy de l'image
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
