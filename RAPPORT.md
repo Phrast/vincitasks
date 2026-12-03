@@ -619,6 +619,19 @@ L'option `ignore-unfixed: true` masque en revanche les vulnérabilités sans auc
 qu'elles apparaissent dans ce fichier. C'est une exception implicite, reprise dans la matrice
 ci-dessous.
 
+### Vérification finale
+
+- **PR #36 (`fix/securite`) :** les 9 contrôles passent, dont les 4 obligatoires. Trivy ne signale
+  plus `libzstd1` : les correctifs Debian appliqués au build ont suffi. L'historique garde la trace de
+  la méthode : le commit des tests (`93eea1b`) précède celui de la correction (`f5feab8`).
+- **`main` après la fusion :** les 5 jobs de Security passent (run #34), ainsi que la CI.
+- **CD #14 :** il est allé jusqu'en production. Le test de fumée a validé l'application avec
+  Flask 3.1.3 dans le conteneur.
+- **Dependabot** a fermé de lui-même ses PR devenues inutiles : Flask, requests, Jinja2, pytest et
+  l'image Python. Il reste à traiter gunicorn (version majeure), PyYAML et 6 actions.
+
+![CD #14 jusqu'en production après la correction](captures/jour3-cd-production.png)
+
 ### Matrice de conformité PSSI
 
 | Règle | Contrôle automatisé | Où dans le pipeline | Preuve produite | Limite ou risque résiduel |
@@ -644,7 +657,7 @@ ci-dessous.
   workflow. Elle était donc bloquée par ses propres contrôles, qui échouent forcément sur le code
   actuel. Il a fallu retirer les trois contrôles en échec le temps de la fusion, puis les remettre.
   Le bon ordre : publier le workflow sur `main`, puis le rendre obligatoire.
-- Les commits des PR #18, #19, #33 et #34 n'ont toujours pas de préfixe Conventional Commits. Seuls
+- Les commits des PR #18, #19, #33, #34 et #36 n'ont toujours pas de préfixe Conventional Commits. Seuls
   ceux de Dependabot (`chore(deps): …`) suivent la convention.
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
