@@ -719,7 +719,7 @@ PR #44, la fusion `20f60cb` sur `main`, et trois PR Dependabot ouvertes juste ap
 | CI | 33 s | `timeout-minutes` | 27 et 30 s sur `main` et sur la PR #44 : **inchangé**, comme prévu. Le pire cas passe de 360 à 10 ou 15 min. |
 | Sécurité | 42 s (job Image 36 s, construction 9 s) | cache Docker `type=gha`, `concurrency`, `timeout-minutes` | job Image **48 s** (médiane de 6 exécutions) : **plus lent**. La construction passe de 9 s à 3 à 8 s, mais l'installation de Buildx ajoute 6 à 14 s. |
 | CD | 55 s de jobs | `paths-ignore` docs, `timeout-minutes` | jobs du même ordre (Image 19 et 24 s, recette 10 et 13 s). Le gain est ailleurs : **6 des 20 CD** lancés sur `main` cette semaine (30 %) ne touchaient que la documentation, et ils ne démarrent plus. Chacun attendait une approbation, puis était annulé ou restait en attente. |
-| DAST | 72 s (construction 9 s) | cache Docker `type=gha`, `concurrency`, `timeout-minutes` | ~1 min — la construction de l'image est en grande partie évitée |
+| DAST | 72 s (construction 9 s) | cache Docker `type=gha`, `concurrency`, `timeout-minutes` | job **79 s** (DAST #12, après le CD #22) : **plus lent** aussi. Buildx (6 s), la construction (6 s) et son nettoyage (2 s) prennent 14 s, contre 9 s pour `docker build`. Le scan lui-même dure 55 s, et le résultat ne change pas : seules 10063 et 10049 restent. |
 
 **Mesurer a corrigé notre intuition.** Le cache Docker est rentable sur une grosse image, mais la
 nôtre se construit en 9 s : préparer Buildx coûte plus que ce que le cache fait gagner. Les vrais
